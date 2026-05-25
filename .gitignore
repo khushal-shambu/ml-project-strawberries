@@ -1,0 +1,6 @@
+data/raw/
+data/processed/
+*.csv
+output/plots
+__pycache__/
+.venv/
