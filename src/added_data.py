@@ -1,0 +1,309 @@
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_squared_error,r2_score,mean_absolute_error
+import pandas as pd
+import matplotlib.pyplot as plt
+from math import sqrt
+import numpy as np
+import plotly.express as px
+from datetime import date, timedelta
+
+#--------------------------------------------------------------------------------------------
+#DATA
+df = pd.read_csv("../data/processed/fortinos_clean_data.csv")
+df = df[(df["Qty"] > 0) & (df["Sales"] >= 0)].copy()
+df = df.sort_values(["FiscalYear", "FiscalWeek"]).reset_index(drop=True)
+df["FiscalYear"] = df["FiscalYear"]  # Features #1
+#print(df.head())
+#--------------------------------------------------------------------------------------------
+#Weather Data
+fiscal_starts = {
+    2018: date(2017, 1, 28),
+    2019: date(2018, 1, 27),
+    2020: date(2019, 1, 26),
+    2021: date(2020, 2, 1),
+    2022: date(2021, 1, 30),
+    2023: date(2022, 1, 29),
+    2024: date(2023, 1, 28),
+    2025: date(2024, 1, 27),
+    2026: date(2025, 2, 1),
+    2027: date(2026, 1, 31),
+}
+
+def date_to_fiscal(cal_date):
+    if hasattr(cal_date, 'date'):
+        cal_date = cal_date.date()
+    for fy in sorted(fiscal_starts.keys(), reverse=True):
+        fy_start = fiscal_starts[fy]
+        if cal_date >= fy_start:
+            days_diff = (cal_date - fy_start).days
+            week = days_diff // 7 + 1
+            if 1 <= week <= 53:
+                return fy, week
+    return None, None
+
+weather = pd.read_csv("../data/processed/weatherdata.csv")
+print(weather["date"].head())
+weather = weather[["date", "avg_hourly_temperature"]].copy()
+weather.columns = ["date", "avg_temp"]
+weather["date"] = pd.to_datetime(weather["date"])
+print(weather["date"].isna().sum())
+#print(weather["date"].dtype)
+weather = weather.dropna(subset=["date"])
+
+# Map daily weather to fiscal year + week
+weather["FiscalYear"] = weather["date"].apply(lambda d: date_to_fiscal(d)[0])
+weather["FiscalWeek"] = weather["date"].apply(lambda d: date_to_fiscal(d)[1])
+weather = weather.dropna(subset=["FiscalYear", "FiscalWeek"])
+print(weather["FiscalYear"])
+weather["FiscalYear"] = weather["FiscalYear"].astype(int)
+weather["FiscalWeek"] = weather["FiscalWeek"].astype(int)
+
+# Aggregate daily → weekly average
+weekly_weather = weather.groupby(["FiscalYear", "FiscalWeek"])["avg_temp"].mean().reset_index()
+
+# Merge with sales data
+df = df.merge(weekly_weather, on=["FiscalYear", "FiscalWeek"], how="left")
+df["avg_temp"] = df["avg_temp"].fillna(df["avg_temp"].mean())
+
+print(f"Weather merged: {df['avg_temp'].notna().sum()} rows have temperature")
+
+#--------------------------------------------------------------------------------------------
+# Holiday + Special Event Flags
+
+holiday_lookup = {
+    (2018, 4), (2018, 11), (2018, 17), (2018, 23), (2018, 28),
+    (2018, 32), (2018, 37), (2018, 48), (2018, 49),
+    (2019, 4), (2019, 9), (2019, 17), (2019, 23), (2019, 28),
+    (2019, 32), (2019, 37), (2019, 48), (2019, 49),
+    (2020, 4), (2020, 12), (2020, 17), (2020, 23), (2020, 28),
+    (2020, 32), (2020, 37), (2020, 48), (2020, 49),
+    (2021, 1), (2021, 10), (2021, 16), (2021, 22), (2021, 27),
+    (2021, 31), (2021, 37), (2021, 47), (2021, 48),
+    (2022, 4), (2022, 10), (2022, 17), (2022, 23), (2022, 28),
+    (2022, 32), (2022, 37), (2022, 48), (2022, 49),
+    (2023, 4), (2023, 11), (2023, 17), (2023, 23), (2023, 28),
+    (2023, 32), (2023, 37), (2023, 48), (2023, 49),
+    (2024, 4), (2024, 9), (2024, 17), (2024, 23), (2024, 28),
+    (2024, 32), (2024, 37), (2024, 48), (2024, 49),
+    (2025, 4), (2025, 9), (2025, 17), (2025, 23), (2025, 28),
+    (2025, 32), (2025, 37), (2025, 48), (2025, 49),
+    (2026, 1), (2026, 10), (2026, 16), (2026, 22), (2026, 27),
+    (2026, 31), (2026, 36), (2026, 47), (2026, 48),
+    (2027, 4), (2027, 9), (2027, 17), (2027, 23), (2027, 28),
+    (2027, 32), (2027, 37), (2027, 48), (2027, 49),
+}
+
+special_lookup = {
+    (2018, 2), (2018, 3), (2018, 12), (2018, 15), (2018, 16), (2018, 21),
+    (2019, 2), (2019, 3), (2019, 10), (2019, 15), (2019, 16), (2019, 21),
+    (2020, 2), (2020, 3), (2020, 13), (2020, 15), (2020, 16), (2020, 21),
+    (2021, 1), (2021, 2), (2021, 10), (2021, 14), (2021, 15), (2021, 20),
+    (2022, 2), (2022, 3), (2022, 12), (2022, 15), (2022, 16), (2022, 21),
+    (2023, 2), (2023, 3), (2023, 11), (2023, 15), (2023, 16), (2023, 21),
+    (2024, 2), (2024, 3), (2024, 9), (2024, 15), (2024, 16), (2024, 21),
+    (2025, 2), (2025, 3), (2025, 12), (2025, 15), (2025, 16), (2025, 21),
+    (2026, 1), (2026, 2), (2026, 10), (2026, 14), (2026, 15), (2026, 20),
+    (2027, 2), (2027, 3), (2027, 9), (2027, 15), (2027, 16), (2027, 21),
+}
+
+df["is_holiday"] = df.apply(
+    lambda r: 1 if (r["FiscalYear"], r["FiscalWeek"]) in holiday_lookup else 0, axis=1
+)
+df["is_special_event"] = df.apply(
+    lambda r: 1 if (r["FiscalYear"], r["FiscalWeek"]) in special_lookup else 0, axis=1
+)
+
+print(f"Holiday weeks flagged: {df['is_holiday'].sum()}")
+print(f"Special event weeks flagged: {df['is_special_event'].sum()}")
+
+print(df[["FiscalYear", "FiscalWeek", "Sales", "avg_temp", "is_holiday", "is_special_event"]].head(20))
+#--------------------------------------------------------------------------------------------
+#Lag Features
+df["sales_lag_1"] = df["Sales"].shift(1) #Look into data but only look 1 week behind
+df["sales_lag_2"] = df["Sales"].shift(2) #Look two weeks behind
+df["sales_lag_4"] = df["Sales"].shift(4) #look 4 weeks behind
+df["sales_lag_52"] = df["Sales"].shift(52) #every year seasonality
+#--------------------------------------------------------------------------------------------
+#Rolling Averages
+df["sales_roll_4"] = df["Sales"].shift(1).rolling(window=4).mean()
+df["sales_roll_13"] = df["Sales"].shift(1).rolling(window=13).mean()
+
+#--------------------------------------------------------------------------------------------
+#Seasonality encoding
+df["week_sin"] = np.sin((2*np.pi*df["FiscalWeek"])/(52))
+df["week_cos"] = np.cos((2*np.pi*df["FiscalWeek"])/(52))
+df["is_peak"] = ((df["FiscalWeek"] <= 15) | (df["FiscalWeek"] >= 45)).astype(int)
+df["sales_change"] = df["Sales"].shift(1) - df["Sales"].shift(2)
+#--------------------------------------------------------------------------------------------
+#Cleaning data once more
+#df = df.dropna().reset_index(drop=True)
+#print(df.head())
+# Fill lag_52 NaN with the overall mean (don't drop these rows)
+df["sales_lag_52"] = df["sales_lag_52"].fillna(df["Sales"].mean())
+
+# Now drop only rows where OTHER features are NaN (first ~13 rows from rolling)
+df = df.dropna().reset_index(drop=True)
+#--------------------------------------------------------------------------------------------
+#Defining Features and Target
+feature_cols = ["FiscalYear","sales_lag_1","sales_lag_2",
+                "sales_lag_4","sales_lag_52","sales_roll_4",
+                "sales_roll_13","week_sin","week_cos","is_peak",
+                "sales_change","is_holiday","is_special_event","avg_temp"]
+X = df[feature_cols]
+y= df["Sales"]
+avg_temp_by_week = df.groupby("FiscalWeek")["avg_temp"].mean()
+#--------------------------------------------------------------------------------------------
+#Time-Split - Deifining the data to work on
+split_point = int(len(df)*0.8)
+
+X_train = X.iloc[:split_point]
+y_train = y.iloc[:split_point]
+X_test = X.iloc[split_point:]
+y_test = y.iloc[split_point:]
+
+print(f"Train:{len(X_train)} rows | Test:{len(X_test)} rows for Features" )
+print(f"Train:{len(y_train)} rows | Test:{len(y_test)} rows for Target" )
+
+#--------------------------------------------------------------------------------
+#Test case 1 - Linear Regression
+
+model = LinearRegression()
+model.fit(X_train,y_train)
+
+predictions = model.predict(X_test)
+
+r_squared_test = r2_score(y_test,predictions)
+mse_test = mean_squared_error(y_test,predictions)
+
+#r_squared_train = r2_score(y_train,model.predict(X_train))
+#mse_train = mean_squared_error(y_train,model.predict(X_train))
+
+print("R squared for Linear Regression:",r_squared_test)
+print("Your model is off by +-",sqrt(mse_test))
+
+#print("R squared for train data:",r_squared_train)
+#print("MSE for training data",sqrt(mse_train))
+
+print("MAE:",mean_absolute_error(y_test,predictions))
+
+results = pd.DataFrame({"Actual":y_test.values[:10],"Predicted":predictions[:10]})
+#print(results)
+
+#--------------------------------------------------------------------------------------------
+#Test case 2 - RandomForest Regression
+
+forest = RandomForestRegressor()
+forest.fit(X_train,y_train)
+
+rf_preds = forest.predict(X_test)
+
+rf_r_squared_test = r2_score(y_test,rf_preds)
+rf_mse_test = mean_squared_error(y_test,rf_preds)
+
+#rf_r_squared_train = r2_score(y_train,forest.predict(X_train))
+#rf_mse_train = mean_squared_error(y_train,forest.predict(X_train))
+
+print("R squared for test data RandomForest:",rf_r_squared_test)
+print("Your model is off by +-",sqrt(rf_mse_test))
+
+#print("R squared for train data RandomForest:",rf_r_squared_train)
+#print("MSE for training data",sqrt(rf_mse_train))
+
+print("MAE RandomForest:",mean_absolute_error(y_test,rf_preds))
+
+results = pd.DataFrame({"Actual":y_test.values[:10],"Predicted":rf_preds[:10]})
+#print(results)
+
+#--------------------------------------------------------------------------------------------
+
+# Historical distribution of Sales per FiscalWeek
+weekly_stats = df.groupby("FiscalWeek")["Sales"].agg(
+    p25=lambda x: x.quantile(0.25),
+    p50="median",
+    mean="mean",
+    p75=lambda x: x.quantile(0.75)
+)
+print(weekly_stats.head(10))
+
+#--------------------------------------------------------------------------------------------
+# predicting next weeks
+last_year = df["FiscalYear"].iloc[-1]
+last_week = df["FiscalWeek"].iloc[-1]
+print(f"Data ends at: Year {last_year}, Week {last_week}")
+print(f"Data ends at: Year {df['FiscalYear'].iloc[-1]}, Week {df['FiscalWeek'].iloc[-1]}")
+
+
+df = df.dropna().reset_index(drop=True)
+print("\nCHECK 5 - After dropna:")
+print(f"  Rows: {len(df)}")
+print(f"  2027 weeks: {df[df['FiscalYear']==2027]['FiscalWeek'].tolist()}")
+
+
+# Create next 9 weeks
+future_weeks = []
+year = last_year
+week = last_week
+
+for i in range(2):
+    week += 1
+    if week > 52:
+        week = 1
+        year += 1
+    future_weeks.append({"FiscalYear": year, "FiscalWeek": week})
+
+future_df = pd.DataFrame(future_weeks)
+future_df["week_sin"] = np.sin(2 * np.pi * future_df["FiscalWeek"] / 52)
+future_df["week_cos"] = np.cos(2 * np.pi * future_df["FiscalWeek"] / 52)
+
+#print(future_df)
+
+recent_sales = list(df["Sales"].tail(52).values)
+
+predictions_future = []
+#print(future_df)
+
+for i in range(len(future_df)):
+    row = future_df.iloc[i]
+    fy = int(row["FiscalYear"])
+    fw = int(row["FiscalWeek"])
+
+    
+    feature_row = pd.DataFrame([{
+        "FiscalYear":       fy,
+        "sales_lag_1":      recent_sales[-1],
+        "sales_lag_2":      recent_sales[-2],
+        "sales_lag_4":      recent_sales[-4],
+        "sales_lag_52":     recent_sales[-52] if len(recent_sales) >= 52 else np.mean(recent_sales),
+        "sales_roll_4":     np.mean(recent_sales[-4:]),
+        "sales_roll_13":    np.mean(recent_sales[-13:]),
+        "week_sin":         row["week_sin"],
+        "week_cos":         row["week_cos"],
+        "is_peak":          1 if (fw <= 15 or fw >= 45) else 0,
+        "sales_change":     recent_sales[-1] - recent_sales[-2],
+        "is_holiday":       1 if (fy, fw) in holiday_lookup else 0,
+        "is_special_event": 1 if (fy, fw) in special_lookup else 0,
+        "avg_temp":         avg_temp_by_week.get(fw, df["avg_temp"].mean()),
+    }])
+
+    pred = forest.predict(feature_row)[0]
+    predictions_future.append(pred)
+    recent_sales.append(pred)
+#print(predictions_future)
+future_df["Predicted"] = predictions_future
+
+
+# Attach historical ranges for each future week
+future_df["Pessimistic"] = future_df["FiscalWeek"].map(weekly_stats["p25"])
+future_df["Expected"]    = future_df["Predicted"]
+future_df["Optimistic"]  = future_df["FiscalWeek"].map(weekly_stats["p75"])
+future_df["Historical_Median"] = future_df["FiscalWeek"].map(weekly_stats["p50"])
+
+print("\n=== FORECAST WITH SCENARIOS ===")
+print(future_df[["FiscalYear", "FiscalWeek", "Pessimistic", "Expected", "Optimistic"]].to_string(index=False))
+
+# Last 20 actual weeks + 8 predicted with bands
+recent_actual = df["Sales"].tail(20).values
+weeks_actual = range(20)
+weeks_future = range(20, 28)
