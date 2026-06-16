@@ -10,7 +10,6 @@ import plotly.express as px
 from datetime import date, timedelta
 
 #--------------------------------------------------------------------------------------------
-#DATA
 df = pd.read_csv("../data/processed/fortinos_clean_data.csv")
 #print(df.head(10))
 df = df [(df["Sales"] >= 0)].copy()
@@ -18,6 +17,8 @@ df = df.sort_values(["FiscalYear", "FiscalWeek"]).reset_index(drop=True)
 df["FiscalYear"] = df["FiscalYear"]# Features #1
 df["FiscalWeek"] = df["FiscalWeek"].map('{:02d}'.format)
 df["FiscalDate"] = df["FiscalYear"].astype(str) + df["FiscalWeek"].astype(str)
+df["FiscalWeek"] = df["FiscalWeek"].astype(int)
+print(df["FiscalDate"].head(10))
 df["GPMargin..."] = df["GPMargin..."].fillna(0)
 #print(df.head())
 #--------------------------------------------------------------------------------------------
@@ -212,14 +213,14 @@ rf_preds = forest.predict(X_test)
 rf_r_squared_test = r2_score(y_test,rf_preds)
 rf_mse_test = mean_squared_error(y_test,rf_preds)
 
-#rf_r_squared_train = r2_score(y_train,forest.predict(X_train))
-#rf_mse_train = mean_squared_error(y_train,forest.predict(X_train))
+rf_r_squared_train = r2_score(y_train,forest.predict(X_train))
+rf_mse_train = mean_squared_error(y_train,forest.predict(X_train))
 
 print("R squared for test data RandomForest:",rf_r_squared_test)
 print("Your model is off by +-",sqrt(rf_mse_test))
 
-#print("R squared for train data RandomForest:",rf_r_squared_train)
-#print("MSE for training data",sqrt(rf_mse_train))
+print("R squared for train data RandomForest:",rf_r_squared_train)
+print("MSE for training data",sqrt(rf_mse_train))
 
 print("MAE RandomForest:",mean_absolute_error(y_test,rf_preds))
 

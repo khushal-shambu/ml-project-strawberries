@@ -162,60 +162,137 @@ X = df[feature_cols]
 y= df["Sales"]
 avg_temp_by_week = df.groupby("FiscalWeek")["avg_temp"].mean()
 #--------------------------------------------------------------------------------------------
+#RandomForest Regression
+train = df[df["FiscalYear"] <= 2026]
+#print(train.head(10))
+test = df[df["FiscalYear"] == 2027]
+
+X_train = train[feature_cols]
+#print(X_train.head(10))
+y_train = train["Sales"]
+X_test = test[feature_cols]
+y_test = test["Sales"]
+forest = RandomForestRegressor()
+forest.fit(X_train,y_train)
+
+rf_preds = forest.predict(X_test)
+
+rf_r_squared_test = r2_score(y_test,rf_preds)
+rf_mse_test = mean_squared_error(y_test,rf_preds)
+
+#rf_r_squared_train = r2_score(y_train,forest.predict(X_train))
+#rf_mse_train = mean_squared_error(y_train,forest.predict(X_train))
+
+print("R squared for test data RandomForest:",rf_r_squared_test)
+print("Your model is off by +-",sqrt(rf_mse_test))
+
+#print("R squared for train data RandomForest:",rf_r_squared_train)
+#print("MSE for training data",sqrt(rf_mse_train))
+
+print("MAE RandomForest:",mean_absolute_error(y_test,rf_preds))
+
+results = pd.DataFrame({"Actual":y_test.values[:10],"Predicted":rf_preds[:10]})
+print(results)
+#--------------------------------------------------------------------------------------------
 #Test_case 1
-# Test on FY2026 > FW26
+# Predict second half of 2026
 try:
-    train = df[df["FiscalDate"].astype(int) <= 202626]
-    #print(train.head(10))
-    test = df[df["FiscalDate"].astype(int) > 202626]
+    tc1 = df[df["FiscalDate"].astype(int)<=202626].copy()
+    #print(tc1.tail(2)[:-1])
+    #forest = RandomForestRegressor()
+    weekly_stats = tc1.groupby("FiscalWeek")["Sales"].agg(
+        p25=lambda x: x.quantile(0.25),
+        p50="median",
+        mean="mean",
+        p75=lambda x: x.quantile(0.75)
+    )
+    #print(weekly_stats.head(10))
 
-    X_train = train[feature_cols]
-    #print(X_train.head(10))
-    y_train = train["Sales"]
-    X_test = test[feature_cols]
-    y_test = test["Sales"]
+    last_year = tc1["FiscalYear"].iloc[-1]
+    last_week = tc1["FiscalWeek"].iloc[-1]
+    print(f"Data ends at: Year {last_year}, Week {last_week}")
 
-    print(f"Train: {len(X_train)} rows (FY2018-2026)")
-    print(f"Test: {len(X_test)} rows (FY2027)")
+    # Create next 9 weeks
+    future_weeks = []
+    year = last_year
+    week = last_week
 
-    forest = RandomForestRegressor()
-    forest.fit(X_train,y_train)
+    for i in range(27):
+        week += 1
+        if week > 52:
+            week = 1
+            year += 1
+        future_weeks.append({"FiscalYear": year, "FiscalWeek": week})
 
-    rf_preds = forest.predict(X_test)
+    future_df = pd.DataFrame(future_weeks)
+    future_df["week_sin"] = np.sin(2 * np.pi * future_df["FiscalWeek"] / 52)
+    future_df["week_cos"] = np.cos(2 * np.pi * future_df["FiscalWeek"] / 52)
 
-    rf_r_squared_test = r2_score(y_test,rf_preds)
-    rf_mse_test = mean_squared_error(y_test,rf_preds)
 
-    #rf_r_squared_train = r2_score(y_train,forest.predict(X_train))
-    #rf_mse_train = mean_squared_error(y_train,forest.predict(X_train))
+    recent_sales = list(tc1["Sales"].tail(52).values)
 
-    print("R squared for test data RandomForest:",rf_r_squared_test)
-    print("Your model is off by +-",sqrt(rf_mse_test))
+    predictions_future = []
+    #print(future_df)
 
-    #print("R squared for train data RandomForest:",rf_r_squared_train)
-    #print("MSE for training data",sqrt(rf_mse_train))
+    for i in range(len(future_df)):
+        row = future_df.iloc[i]
+        fy = int(row["FiscalYear"])
+        fw = int(row["FiscalWeek"])
 
-    print("MAE RandomForest:",mean_absolute_error(y_test,rf_preds))
+        
+        feature_row = pd.DataFrame([{
+            "FiscalYear":       fy,
+            "sales_lag_1":      recent_sales[-1],
+            "sales_lag_2":      recent_sales[-2],
+            "sales_lag_4":      recent_sales[-4],
+            "sales_lag_52":     recent_sales[-52] if len(recent_sales) >= 52 else np.mean(recent_sales),
+            "sales_roll_4":     np.mean(recent_sales[-4:]),
+            "sales_roll_13":    np.mean(recent_sales[-13:]),
+            "week_sin":         row["week_sin"],
+            "week_cos":         row["week_cos"],
+            "is_peak":          1 if (fw <= 15 or fw >= 45) else 0,
+            "sales_change":     recent_sales[-1] - recent_sales[-2],
+            "is_holiday":       1 if (fy, fw) in holiday_lookup else 0,
+            "is_special_event": 1 if (fy, fw) in special_lookup else 0,
+            "avg_temp":         avg_temp_by_week.get(fw, tc1["avg_temp"].mean()),
+        }])
 
-    results = pd.DataFrame({"Actual":y_test.values[:10],"Predicted":rf_preds[:10]})
-    print(results)
+        pred = forest.predict(feature_row)[0]
+        predictions_future.append(pred)
+        recent_sales.append(pred)
+    #print(predictions_future)
+    future_df["Predicted"] = predictions_future
 
-    df2 = pd.DataFrame()
-    df2["actual"] = y_test.values
-    df2["preds"] = rf_preds
-    print(df2.head(10))
+
+    # Attach historical ranges for each future week
+    future_df["Pessimistic"] = future_df["FiscalWeek"].map(weekly_stats["p25"])
+    future_df["Expected"]    = future_df["Predicted"]
+    future_df["Optimistic"]  = future_df["FiscalWeek"].map(weekly_stats["p75"])
+    future_df["Historical_Median"] = future_df["FiscalWeek"].map(weekly_stats["p50"])
+    temp = df[df["FiscalDate"].astype(int) >= 202627].copy()
+    future_df["ActualSales"] = temp["Sales"].reset_index(drop=True).copy()
+
+
+    #Exporting to csv
+    to_export = ["FiscalYear","FiscalWeek","ActualSales","Pessimistic","Expected","Optimistic"]
+    future_df[to_export].to_csv("../output/2026secondhalf.csv",index=False)
+    actual = df["Sales"].tail(16).reset_index(drop=True)
+    print(actual)
+    print("\n=== FORECAST WITH SCENARIOS ===")
+    print(future_df[["FiscalYear", "FiscalWeek", "Pessimistic", "Expected", "Optimistic"]].to_string(index=False))
 
     plt.figure(figsize=(14, 5))
-    plt.plot(df2["actual"], label="Actual", color="blue", alpha=0.7)
-    plt.plot(df2["preds"], label="Predicted", color="red", alpha=0.7)
-    plt.title("Actual vs Predicted Sales - Trained on Data before 2026 Week 26")
-    plt.xlabel("Test Week Index")
+    #plt.plot(future_df["Pessimistic"], label="Pessimistic-Range", linestyle="--", color="grey", alpha=0.7)
+    plt.plot(future_df["Expected"], label="Expected-Values", color="blue", alpha=0.7)
+    #plt.plot(future_df["Optimistic"], label="Optimistic-Range", linestyle="--", color="grey", alpha=0.7)
+    plt.plot(actual, label="Actual", color="red", alpha=0.7)
+    plt.title("Actual vs Predicted Sales - 2027 - Actual Data that we already have")
+    plt.xlabel("Weeks")
     plt.ylabel("Sales")
     plt.legend()
     plt.show()
 finally:
-    print(None) 
-
+    print(None)
 #--------------------------------------------------------------------------------------------
 #Test_case 2
 # Test on FY2027
@@ -357,6 +434,13 @@ try:
     future_df["Optimistic"]  = future_df["FiscalWeek"].map(weekly_stats["p75"])
     future_df["Historical_Median"] = future_df["FiscalWeek"].map(weekly_stats["p50"])
 
+    #exporting csv
+    temp = df[df["FiscalYear"] == 2027].copy()
+    future_df["ActualSales"] = temp["Sales"].reset_index(drop=True).copy()
+    to_export = ["FiscalYear","FiscalWeek","ActualSales","Pessimistic","Expected","Optimistic"]
+    future_df[to_export].to_csv("../output/2027predictedvsactual.csv",index=False)
+
+
     actual = df["Sales"].tail(16).reset_index(drop=True)
     print(actual)
     print("\n=== FORECAST WITH SCENARIOS ===")
@@ -380,7 +464,6 @@ finally:
 # Predicting Values for rest of 2027
 try:
     tc4 = tc3.copy()
-    print(tc4.head(10))
 
     weekly_stats = tc4.groupby("FiscalWeek")["Sales"].agg(
         p25=lambda x: x.quantile(0.25),
@@ -461,7 +544,9 @@ try:
     future_df["Optimistic"]  = future_df["FiscalWeek"].map(weekly_stats["p75"])
     future_df["Historical_Median"] = future_df["FiscalWeek"].map(weekly_stats["p50"])
 
-
+    #Exporting CSV
+    to_export = ["FiscalYear","FiscalWeek","Pessimistic","Expected","Optimistic"]
+    future_df[to_export].to_csv("../output/2027predictions.csv",index=False)
     plt.figure(figsize=(14, 5))
     plt.plot(future_df["Expected"], label="Expected-Values", color="blue", alpha=0.7)
     plt.title("Predicted Trend for 2027")
